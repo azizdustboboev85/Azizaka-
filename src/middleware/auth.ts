@@ -1,9 +1,8 @@
 import type { Request, Response, NextFunction } from 'express';
-import type { DecodedIdToken } from 'firebase-admin/auth';
-import { eq, sql } from 'drizzle-orm';
-import { adminAuth } from '../lib/firebase-admin.ts';
+import { eq } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { roles, users } from '../db/schema.ts';
+import { verifySessionToken } from '../lib/local-auth.ts';
 import {
   DEFAULT_ROLE_DEFINITIONS,
   hasPermission,
@@ -26,7 +25,6 @@ export interface AuthenticatedDbUser {
 }
 
 export interface AuthRequest extends Request {
-  firebaseUser?: DecodedIdToken;
   dbUser?: AuthenticatedDbUser;
 }
 
@@ -54,63 +52,12 @@ export async function ensureSystemRoles(): Promise<void> {
   }
 }
 
-async function syncAndLoadUser(decoded: DecodedIdToken, previewRoleHeader?: string): Promise<AuthenticatedDbUser> {
+async function loadUserByUid(uid: string, previewRoleHeader?: string): Promise<AuthenticatedDbUser | null> {
   await ensureSystemRoles();
 
-  const uid = decoded.uid;
-  const email = (decoded.email ?? `${uid}@fincore.local`).toLowerCase();
-  const displayName = decoded.name || email.split('@')[0] || 'FINCORE User';
-
-  // Check if user exists by uid or pre-invited email
   const existingByUid = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
-  let userRow = existingByUid[0];
-
-  if (!userRow) {
-    const existingByEmail = await db.select().from(users).where(eq(users.email, email)).limit(1);
-    if (existingByEmail[0]) {
-      const updated = await db
-        .update(users)
-        .set({
-          uid,
-          lastLoginAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .where(eq(users.id, existingByEmail[0].id))
-        .returning();
-      userRow = updated[0];
-    } else {
-      // Determine if this is the very first real user -> Super Admin
-      const countRes = await db.select({ count: sql<number>`count(*)::int` }).from(users);
-      const existingCount = countRes[0]?.count ?? 0;
-      const assignedSlug: RoleSlug = existingCount === 0 ? 'super_admin' : 'employee';
-
-      const roleRows = await db.select().from(roles).where(eq(roles.slug, assignedSlug)).limit(1);
-      const roleId = roleRows[0]?.id ?? null;
-
-      const inserted = await db
-        .insert(users)
-        .values({
-          uid,
-          email,
-          fullName: displayName,
-          roleId,
-          roleSlug: assignedSlug,
-          isActive: true,
-          lastLoginAt: new Date(),
-        })
-        .onConflictDoUpdate({
-          target: users.uid,
-          set: { lastLoginAt: new Date(), updatedAt: new Date() },
-        })
-        .returning();
-      userRow = inserted[0];
-    }
-  } else {
-    await db
-      .update(users)
-      .set({ lastLoginAt: new Date() })
-      .where(eq(users.id, userRow.id));
-  }
+  const userRow = existingByUid[0];
+  if (!userRow) return null;
 
   const actualRoleSlug = (userRow.roleSlug as RoleSlug) || 'employee';
   let effectiveSlug: RoleSlug = actualRoleSlug;
@@ -160,17 +107,26 @@ export const requireAuth = async (
   }
 
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
+    const session = verifySessionToken(token);
+    if (!session) {
+      res.status(401).json({ error: 'Unauthorized: Invalid or expired session token' });
+      return;
+    }
+
     const previewHeader = req.headers['x-preview-role'];
     const previewRole = typeof previewHeader === 'string' ? previewHeader : undefined;
-    const dbUser = await syncAndLoadUser(decoded, previewRole);
+    const dbUser = await loadUserByUid(session.uid, previewRole);
+
+    if (!dbUser) {
+      res.status(401).json({ error: 'Unauthorized: Account no longer exists' });
+      return;
+    }
 
     if (!dbUser.isActive) {
       res.status(403).json({ error: 'Account deactivated. Contact your Super Admin.' });
       return;
     }
 
-    req.firebaseUser = decoded;
     req.dbUser = dbUser;
     next();
   } catch (error) {

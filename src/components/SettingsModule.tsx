@@ -8,7 +8,7 @@ import {
   Shield,
   Upload,
 } from 'lucide-react';
-import { authFetch, resetUserPassword } from '../lib/firebase.ts';
+import { authFetch, changePassword } from '../lib/firebase.ts';
 import { ALL_PERMISSION_KEYS } from '../lib/permissions.ts';
 import type {
   AuditLogRecord,
@@ -93,6 +93,11 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
   const [newName, setNewName] = useState('');
   const [newDept, setNewDept] = useState('Finance');
   const [newRoleSlug, setNewRoleSlug] = useState<RoleSlug>('accountant');
+  const [newPassword, setNewPassword] = useState('');
+
+  const [showPwdForm, setShowPwdForm] = useState(false);
+  const [currentPwd, setCurrentPwd] = useState('');
+  const [nextPwd, setNextPwd] = useState('');
 
   const [saving, setSaving] = useState(false);
 
@@ -115,17 +120,19 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
     }
   };
 
-  const handlePasswordRecovery = async () => {
+  const handlePasswordChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
     try {
-      await resetUserPassword(currentUser.email);
-      onToast(`Password recovery email sent to ${currentUser.email}.`);
+      await changePassword(currentPwd, nextPwd);
+      onToast('Password updated successfully.');
+      setCurrentPwd('');
+      setNextPwd('');
+      setShowPwdForm(false);
     } catch (err) {
-      onToast(
-        err instanceof Error
-          ? err.message
-          : 'Use Google Sign-In or enable Email/Password reset in Firebase Console.',
-        'error',
-      );
+      onToast(err instanceof Error ? err.message : 'Unable to update password.', 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -208,6 +215,7 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
           fullName: newName,
           department: newDept,
           roleSlug: newRoleSlug,
+          password: newPassword || undefined,
         }),
       });
       const json = await resp.json();
@@ -215,6 +223,7 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
       onToast(`Team member ${json.user.email} provisioned.`);
       setNewEmail('');
       setNewName('');
+      setNewPassword('');
       onRefresh();
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'User creation failed.', 'error');
@@ -436,11 +445,11 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
             <div className="flex flex-wrap gap-3 pt-2">
               <button
                 type="button"
-                onClick={handlePasswordRecovery}
+                onClick={() => setShowPwdForm((prev) => !prev)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
                 <KeyRound className="w-3.5 h-3.5" />
-                Send Password Reset Email
+                {showPwdForm ? 'Hide Password Form' : 'Change Password'}
               </button>
               <button
                 type="button"
@@ -450,6 +459,43 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
                 Switch to {theme === 'light' ? 'Dark' : 'Light'} Mode
               </button>
             </div>
+
+            {showPwdForm && (
+              <form onSubmit={handlePasswordChange} className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Current Password
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={currentPwd}
+                    onChange={(e) => setCurrentPwd(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    New Password (min 6 characters)
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={nextPwd}
+                    onChange={(e) => setNextPwd(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-[#0A192F] hover:bg-[#112748] dark:bg-blue-600 text-white cursor-pointer"
+                >
+                  Update Password
+                </button>
+              </form>
+            )}
           </div>
         </div>
       )}
@@ -713,7 +759,7 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white mb-3">
               Provision Team Member
             </h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
               <input
                 type="email"
                 required
@@ -735,6 +781,14 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
                 value={newDept}
                 onChange={(e) => setNewDept(e.target.value)}
                 placeholder="Department"
+                className="px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              />
+              <input
+                type="password"
+                minLength={6}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Password (optional)"
                 className="px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
               />
               <select

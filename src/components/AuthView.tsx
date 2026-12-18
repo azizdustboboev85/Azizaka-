@@ -1,72 +1,42 @@
 import React, { useState } from 'react';
-import { Lock, Mail, ShieldCheck } from 'lucide-react';
-import { resetUserPassword, signInWithEmail, signInWithGoogle } from '../lib/firebase.ts';
+import { Lock, Mail, ShieldCheck, User } from 'lucide-react';
+import { registerWithEmail, signInWithEmail } from '../lib/firebase.ts';
 
 interface AuthViewProps {
   onSuccess: () => void;
 }
 
 export const AuthView: React.FC<AuthViewProps> = ({ onSuccess }) => {
-  const [mode, setMode] = useState<'signin' | 'reset'>('signin');
+  const [mode, setMode] = useState<'signin' | 'register'>('signin');
+  const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
 
-  const handleGoogleSignIn = async () => {
-    setError('');
-    setMessage('');
-    setLoading(true);
-    try {
-      await signInWithGoogle();
-      onSuccess();
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Google sign-in could not be completed. Please try again.',
-      );
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleEmailSignIn = async (e: React.FormEvent) => {
+  const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setMessage('');
     setLoading(true);
     try {
       await signInWithEmail(email.trim(), password);
       onSuccess();
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Invalid credentials or Email/Password sign-in not enabled. Use Google Sign-In.',
-      );
+      setError(err instanceof Error ? err.message : 'Invalid email or password.');
     } finally {
       setLoading(false);
     }
   };
 
-  const handlePasswordReset = async (e: React.FormEvent) => {
+  const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setMessage('');
-    if (!email.trim()) {
-      setError('Enter your corporate email address.');
-      return;
-    }
     setLoading(true);
     try {
-      await resetUserPassword(email.trim());
-      setMessage(`Password recovery instructions sent to ${email.trim()}.`);
+      await registerWithEmail(fullName.trim(), email.trim(), password);
+      onSuccess();
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Unable to send password reset email.',
-      );
+      setError(err instanceof Error ? err.message : 'Unable to create account.');
     } finally {
       setLoading(false);
     }
@@ -123,141 +93,154 @@ export const AuthView: React.FC<AuthViewProps> = ({ onSuccess }) => {
         <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 sm:p-8 shadow-sm">
           <div className="flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
             <ShieldCheck className="w-4 h-4 text-[#0F294A] dark:text-blue-400" />
-            <span>Authenticated Enterprise Session</span>
+            <span>PostgreSQL Enterprise Session</span>
           </div>
 
           <h2 className="font-display text-2xl font-semibold text-slate-900 dark:text-white">
-            {mode === 'signin' ? 'Sign in to FINCORE' : 'Recover Account Password'}
+            {mode === 'signin' ? 'Sign in to FINCORE' : 'Create FINCORE Account'}
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {mode === 'signin'
-              ? 'Use your corporate Google account or registered enterprise credentials.'
-              : 'Enter your registered email to receive a password recovery link.'}
+              ? 'Sign in with your email and password.'
+              : 'Register a local workspace account. The first user becomes Super Admin.'}
           </p>
+
+          <div className="mt-5 grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('signin');
+                setError('');
+              }}
+              className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                mode === 'signin'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('register');
+                setError('');
+              }}
+              className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                mode === 'register'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Create Account
+            </button>
+          </div>
 
           {error && (
             <div className="mt-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
               {error}
             </div>
           )}
-          {message && (
-            <div className="mt-4 p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-700 dark:text-emerald-300">
-              {message}
-            </div>
-          )}
 
           {mode === 'signin' ? (
-            <div className="mt-6 space-y-5">
-              <button
-                type="button"
-                onClick={handleGoogleSignIn}
-                disabled={loading}
-                className="w-full flex items-center justify-center gap-3 py-2.5 px-4 rounded-lg bg-[#0A192F] hover:bg-[#112748] dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-sm font-medium transition-colors disabled:opacity-50 cursor-pointer"
-              >
-                <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="currentColor"
-                    d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27c3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10c5.35 0 9.25-3.67 9.25-9.09c0-1.15-.15-1.81-.15-1.81Z"
-                  />
-                </svg>
-                {loading ? 'Verifying Session...' : 'Continue with Google'}
-              </button>
-
-              <div className="relative flex items-center justify-center">
-                <div className="border-t border-slate-200 dark:border-slate-800 w-full" />
-                <span className="px-3 bg-white dark:bg-slate-900 text-[11px] text-slate-400 whitespace-nowrap">
-                  or corporate email
-                </span>
-                <div className="border-t border-slate-200 dark:border-slate-800 w-full" />
-              </div>
-
-              <form onSubmit={handleEmailSignIn} className="space-y-3.5">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Work Email
-                  </label>
-                  <div className="relative">
-                    <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="name@company.uz"
-                      className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Password
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMode('reset');
-                        setError('');
-                        setMessage('');
-                      }}
-                      className="text-xs text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
-                    >
-                      Forgot password?
-                    </button>
-                  </div>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="password"
-                      required
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Enter password"
-                      className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                    />
-                  </div>
-                </div>
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full py-2.5 px-4 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition-colors cursor-pointer"
-                >
-                  Sign In with Email
-                </button>
-              </form>
-            </div>
-          ) : (
-            <form onSubmit={handlePasswordReset} className="mt-6 space-y-4">
+            <form onSubmit={handleSignIn} className="mt-5 space-y-3.5">
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Registered Corporate Email
+                  Work Email
                 </label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="name@company.uz"
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                />
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="name@company.uz"
+                    className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Password
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Enter password"
+                    className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
               </div>
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full py-2.5 px-4 rounded-lg bg-[#0A192F] hover:bg-[#112748] dark:bg-blue-600 text-white text-xs font-semibold cursor-pointer"
+                className="w-full py-2.5 px-4 rounded-lg bg-[#0A192F] hover:bg-[#112748] dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-sm font-medium transition-colors disabled:opacity-50 cursor-pointer"
               >
-                {loading ? 'Sending...' : 'Send Recovery Email'}
+                {loading ? 'Signing in...' : 'Sign In'}
               </button>
+            </form>
+          ) : (
+            <form onSubmit={handleRegister} className="mt-5 space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Full Name
+                </label>
+                <div className="relative">
+                  <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    required
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Azizbek Karimov"
+                    className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Work Email
+                </label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="name@company.uz"
+                    className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Password (min 6 characters)
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Create password"
+                    className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
               <button
-                type="button"
-                onClick={() => {
-                  setMode('signin');
-                  setError('');
-                  setMessage('');
-                }}
-                className="w-full py-2 text-xs text-slate-600 dark:text-slate-400 hover:underline cursor-pointer"
+                type="submit"
+                disabled={loading}
+                className="w-full py-2.5 px-4 rounded-lg bg-[#0A192F] hover:bg-[#112748] dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-sm font-medium transition-colors disabled:opacity-50 cursor-pointer"
               >
-                Back to Sign In
+                {loading ? 'Creating account...' : 'Create Account'}
               </button>
             </form>
           )}

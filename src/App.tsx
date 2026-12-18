@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
 import {
   ArrowDownLeft,
   ArrowLeftRight,
@@ -21,11 +20,11 @@ import {
   X,
 } from 'lucide-react';
 import {
-  auth,
   authFetch,
   getPreviewRoleHeader,
   logOut,
   setPreviewRoleHeader,
+  subscribeAuthState,
 } from './lib/firebase.ts';
 import { PERMISSIONS } from './lib/permissions.ts';
 import type {
@@ -57,7 +56,7 @@ import { NotificationsModule } from './components/NotificationsModule.tsx';
 import { SettingsModule } from './components/SettingsModule.tsx';
 
 export default function App() {
-  const [firebaseReady, setFirebaseReady] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
   const [signedIn, setSignedIn] = useState(false);
 
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
@@ -200,9 +199,9 @@ export default function App() {
   }, [showToast]);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (fbUser) => {
-      setFirebaseReady(true);
-      if (fbUser) {
+    const unsub = subscribeAuthState((isSignedIn) => {
+      setAuthReady(true);
+      if (isSignedIn) {
         setSignedIn(true);
         loadAllWorkspaceData();
       } else {
@@ -232,7 +231,7 @@ export default function App() {
     setDashboard(null);
   };
 
-  if (!firebaseReady) {
+  if (!authReady) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#070D1A]">
         <div className="text-sm text-slate-500 dark:text-slate-400">Initializing FINCORE...</div>

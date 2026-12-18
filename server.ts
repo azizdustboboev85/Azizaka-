@@ -2,7 +2,8 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { and, desc, eq, gte, lte, or } from 'drizzle-orm';
+import crypto from 'crypto';
+import { and, desc, eq, gte, lte, or, sql } from 'drizzle-orm';
 import { db } from './src/db/index.ts';
 import {
   attachments,
@@ -22,11 +23,17 @@ import {
   users,
 } from './src/db/schema.ts';
 import {
+  ensureSystemRoles,
   requireAuth,
   requirePermission,
   type AuthRequest,
 } from './src/middleware/auth.ts';
-import { PERMISSIONS } from './src/lib/permissions.ts';
+import {
+  createSessionToken,
+  hashPassword,
+  verifyPassword,
+} from './src/lib/local-auth.ts';
+import { PERMISSIONS, type RoleSlug } from './src/lib/permissions.ts';
 import {
   addDaysIsoDate,
   computeCurrencyAmounts,
@@ -48,6 +55,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '4mb' }));
 
 function parsePositiveNumber(val: unknown): number | null {
@@ -75,6 +83,185 @@ function sanitizeErrorMessage(err: unknown, fallback: string): string {
 // Health check
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'FINCORE' });
+});
+
+// Local PostgreSQL Authentication (Register, Login, Change Password)
+app.post('/api/auth/register', async (req, res) => {
+  try {
+    await ensureSystemRoles();
+
+    const fullName = typeof req.body?.fullName === 'string' ? req.body.fullName.trim() : '';
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!fullName || fullName.length < 2) {
+      res.status(400).json({ error: 'Full name is required (at least 2 characters).' });
+      return;
+    }
+    if (!email || !email.includes('@')) {
+      res.status(400).json({ error: 'Valid email address is required.' });
+      return;
+    }
+    if (password.length < 6) {
+      res.status(400).json({ error: 'Password must be at least 6 characters.' });
+      return;
+    }
+
+    const passwordHash = hashPassword(password);
+    const [existing] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+
+    if (existing) {
+      if (existing.passwordHash) {
+        res.status(409).json({ error: 'This email is already registered. Please sign in.' });
+        return;
+      }
+      if (!existing.isActive) {
+        res.status(403).json({ error: 'Account deactivated. Contact your Super Admin.' });
+        return;
+      }
+
+      const [activated] = await db
+        .update(users)
+        .set({
+          fullName,
+          passwordHash,
+          lastLoginAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, existing.id))
+        .returning({
+          id: users.id,
+          uid: users.uid,
+          email: users.email,
+          fullName: users.fullName,
+          roleSlug: users.roleSlug,
+        });
+
+      const token = createSessionToken(activated.uid, activated.email);
+      res.status(200).json({ token, user: activated });
+      return;
+    }
+
+    const countRes = await db.select({ count: sql<number>`count(*)::int` }).from(users);
+    const existingCount = countRes[0]?.count ?? 0;
+    const assignedSlug: RoleSlug = existingCount === 0 ? 'super_admin' : 'employee';
+
+    const [roleRow] = await db.select().from(roles).where(eq(roles.slug, assignedSlug)).limit(1);
+    const uid = `local_${crypto.randomUUID()}`;
+
+    const [created] = await db
+      .insert(users)
+      .values({
+        uid,
+        email,
+        passwordHash,
+        fullName,
+        roleId: roleRow?.id ?? null,
+        roleSlug: assignedSlug,
+        isActive: true,
+        lastLoginAt: new Date(),
+      })
+      .returning({
+        id: users.id,
+        uid: users.uid,
+        email: users.email,
+        fullName: users.fullName,
+        roleSlug: users.roleSlug,
+      });
+
+    const token = createSessionToken(created.uid, created.email);
+    res.status(201).json({ token, user: created });
+  } catch (error) {
+    console.error('Register error:', error);
+    res.status(500).json({ error: 'Unable to register account.' });
+  }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    await ensureSystemRoles();
+
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!email || !password) {
+      res.status(400).json({ error: 'Email and password are required.' });
+      return;
+    }
+
+    const [userRow] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    if (!userRow) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    if (!userRow.passwordHash) {
+      res.status(401).json({
+        error: 'Account is invited but has no password yet. Use Create Account to set your password.',
+      });
+      return;
+    }
+
+    if (!verifyPassword(password, userRow.passwordHash)) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    if (!userRow.isActive) {
+      res.status(403).json({ error: 'Account deactivated. Contact your Super Admin.' });
+      return;
+    }
+
+    await db
+      .update(users)
+      .set({ lastLoginAt: new Date() })
+      .where(eq(users.id, userRow.id));
+
+    const token = createSessionToken(userRow.uid, userRow.email);
+    res.json({
+      token,
+      user: {
+        id: userRow.id,
+        uid: userRow.uid,
+        email: userRow.email,
+        fullName: userRow.fullName,
+        roleSlug: userRow.roleSlug,
+      },
+    });
+  } catch (error) {
+    console.error('Login error:', error);
+    res.status(500).json({ error: 'Unable to sign in.' });
+  }
+});
+
+app.post('/api/auth/change-password', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const currentPassword =
+      typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (newPassword.length < 6) {
+      res.status(400).json({ error: 'New password must be at least 6 characters.' });
+      return;
+    }
+
+    const [userRow] = await db.select().from(users).where(eq(users.id, dbUser.id)).limit(1);
+    if (!userRow || !verifyPassword(currentPassword, userRow.passwordHash)) {
+      res.status(400).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+
+    await db
+      .update(users)
+      .set({ passwordHash: hashPassword(newPassword), updatedAt: new Date() })
+      .where(eq(users.id, dbUser.id));
+
+    res.json({ status: 'ok' });
+  } catch (error) {
+    console.error('Password change error:', error);
+    res.status(500).json({ error: 'Unable to update password.' });
+  }
 });
 
 // Auth & current session context
@@ -2601,7 +2788,23 @@ app.get(
   requirePermission(PERMISSIONS.USERS_MANAGE),
   async (_req: AuthRequest, res) => {
     try {
-      const allUsers = await db.select().from(users).orderBy(users.id);
+      const allUsers = await db
+        .select({
+          id: users.id,
+          uid: users.uid,
+          email: users.email,
+          fullName: users.fullName,
+          phone: users.phone,
+          department: users.department,
+          roleId: users.roleId,
+          roleSlug: users.roleSlug,
+          isActive: users.isActive,
+          lastLoginAt: users.lastLoginAt,
+          createdAt: users.createdAt,
+          updatedAt: users.updatedAt,
+        })
+        .from(users)
+        .orderBy(users.id);
       const allRoles = await db.select().from(roles).orderBy(roles.id);
       res.json({ users: allUsers, roles: allRoles });
     } catch (error) {
@@ -2625,9 +2828,14 @@ app.post(
       const department =
         typeof req.body?.department === 'string' ? req.body.department.trim() : 'Finance';
       const roleSlug = typeof req.body?.roleSlug === 'string' ? req.body.roleSlug : 'employee';
+      const initialPassword = typeof req.body?.password === 'string' ? req.body.password : '';
 
       if (!email || !email.includes('@') || !fullName) {
         res.status(400).json({ error: 'Valid email address and full name are required.' });
+        return;
+      }
+      if (initialPassword && initialPassword.length < 6) {
+        res.status(400).json({ error: 'Initial password must be at least 6 characters.' });
         return;
       }
 
@@ -2642,6 +2850,7 @@ app.post(
         .values({
           uid: `invited_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
           email,
+          passwordHash: initialPassword ? hashPassword(initialPassword) : '',
           fullName,
           phone,
           department,
@@ -2649,7 +2858,20 @@ app.post(
           roleSlug: roleRow.slug,
           isActive: true,
         })
-        .returning();
+        .returning({
+          id: users.id,
+          uid: users.uid,
+          email: users.email,
+          fullName: users.fullName,
+          phone: users.phone,
+          department: users.department,
+          roleId: users.roleId,
+          roleSlug: users.roleSlug,
+          isActive: users.isActive,
+          lastLoginAt: users.lastLoginAt,
+          createdAt: users.createdAt,
+          updatedAt: users.updatedAt,
+        });
 
       await writeAuditLog({
         user: dbUser,
@@ -2713,7 +2935,20 @@ app.patch(
           updatedAt: new Date(),
         })
         .where(eq(users.id, id))
-        .returning();
+        .returning({
+          id: users.id,
+          uid: users.uid,
+          email: users.email,
+          fullName: users.fullName,
+          phone: users.phone,
+          department: users.department,
+          roleId: users.roleId,
+          roleSlug: users.roleSlug,
+          isActive: users.isActive,
+          lastLoginAt: users.lastLoginAt,
+          createdAt: users.createdAt,
+          updatedAt: users.updatedAt,
+        });
 
       await writeAuditLog({
         user: dbUser,
