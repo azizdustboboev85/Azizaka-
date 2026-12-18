@@ -1,0 +1,6 @@
+{
+  "name": "FINCORE",
+  "description": "Enterprise financial management system for multi-currency ledger, accounts receivable/payable, cash flow analytics, automated deadline reminders, and audit reporting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
